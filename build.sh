@@ -1,9 +1,4 @@
 #!/bin/bash
-# build.sh - GKI Kernel Builder (5.10 Only)
-#
-# Usage: ./build.sh <VARIANT> <CI|Release>
-#   VARIANT = Vanilla | <ROOT> | <ROOT>_SUSFS
-#   ROOT    = KSU | KSUN | BAKASU | SUKISU | FINASU
 
 set -eo pipefail
 
@@ -18,11 +13,8 @@ fi
 # shellcheck source=config.sh
 source config.sh
 
-# ==========================================
-# Variant handling
-# ==========================================
-ROOT="none"      # none | KSU | KSUN | BAKASU | SUKISU | FINASU
-SUSFS=0          # 1 = SUSFS enabled
+ROOT="none"
+SUSFS=0
 
 parse_variant() {
     local v="$1" base="$1"
@@ -42,11 +34,9 @@ parse_variant() {
     esac
 }
 
-# Fills ROOT_REPO / ROOT_BRANCH / ROOT_COMMIT / ROOT_DIR / ROOT_LABEL from config.sh
 load_root_settings() {
     local key="$ROOT" repo_var branch_var commit_var
     [ "$ROOT" == "none" ] && return 0
-    # KernelSU-Next + SUSFS uses the fork that already carries the SUSFS hooks
     if [ "$ROOT" == "KSUN" ] && [ "$SUSFS" -eq 1 ]; then
         key="KSUN_SUSFS"
     fi
@@ -66,9 +56,6 @@ load_root_settings() {
     esac
 }
 
-# ==========================================
-# Telegram
-# ==========================================
 tg_send_msg() {
     if [ -n "${TG_BOT_TOKEN:-}" ] && [ -n "${TG_CHAT_ID:-}" ]; then
         curl -s -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
@@ -87,8 +74,6 @@ tg_send_doc() {
     fi
 }
 
-# Reports a failure to Telegram, then aborts. Needed because `set -e` would
-# otherwise exit silently as soon as `make` or a patch step fails.
 fail_build() {
     local what="$1"
     echo "-> Build Failed: $what"
@@ -98,15 +83,9 @@ fail_build() {
     exit 1
 }
 
-# ==========================================
-# Root implementation
-# ==========================================
-# Run from the kernel source root. Clones the selected root implementation and
-# links it into drivers/kernelsu. Only one root is ever integrated.
 setup_root() {
     local dir="$ROOT_DIR" actual drivers_dir="drivers" n
 
-    # Drop any KernelSU already present in the source tree
     for p in drivers/staging/kernelsu drivers/kernelsu; do
         if [ -e "$p" ] || [ -L "$p" ]; then
             echo "Removing existing $p"
@@ -120,7 +99,6 @@ setup_root() {
     rm -rf KernelSU KernelSU-Next BakaSU SukiSU-Ultra SukiSU-Nova FinaSU
 
     echo "-> Cloning ${ROOT_LABEL} (${ROOT_REPO}, ${ROOT_COMMIT:-$ROOT_BRANCH})..."
-    # Full history (blobs on demand): the KSU version number counts commits.
     git clone --quiet --filter=blob:none --no-checkout "$ROOT_REPO" "$dir"
     if [ -n "$ROOT_COMMIT" ]; then
         [[ "$ROOT_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "Root commit for ${ROOT_LABEL} must be a full 40-character SHA."
@@ -140,8 +118,6 @@ setup_root() {
     [ -f "$dir/kernel/Kconfig" ] && [ -f "$dir/kernel/Makefile" ] \
         || die "${ROOT_LABEL} checkout has no kernel/Kconfig or kernel/Makefile; wrong repo or branch?"
 
-    # A detached (pinned) checkout breaks the git-based KSU_VERSION heuristic in
-    # Kbuild, so pin the number explicitly in that case.
     if [ -n "$ROOT_COMMIT" ] && [ -f "$dir/kernel/Kbuild" ] && grep -q 'BASE_BRANCH' "$dir/kernel/Kbuild"; then
         local count tag
         count=$(git -C "$dir" rev-list --count HEAD)
@@ -154,7 +130,6 @@ setup_root() {
         } >> "$dir/kernel/Kbuild"
     fi
 
-    # Roots that do not carry SUSFS hooks need the SUSFS glue patch
     if [ "$SUSFS" -eq 1 ] && [ "$ROOT" == "KSU" ]; then
         local ksu_patch="$SUSFS_DIR/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
         [ -f "$ksu_patch" ] || die "SUSFS repo has no $ksu_patch (needed for ${ROOT_LABEL})"
@@ -173,7 +148,6 @@ setup_root() {
     fi
 }
 
-# Appends the defconfig options for the selected root
 root_configs() {
     local cfg="arch/arm64/configs/$KERNEL_DEFCONFIG"
     {
@@ -186,7 +160,6 @@ root_configs() {
             FINASU)
                 echo "CONFIG_KSU_DYNAMIC_MANAGER=n" ;;
         esac
-        # These roots ship SUSFS Kconfig options built in; keep them off without SUSFS
         if [ "$SUSFS" -eq 0 ] && { [ "$ROOT" == "BAKASU" ] || [ "$ROOT" == "SUKISU" ] || [ "$ROOT" == "FINASU" ]; }; then
             for s in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
                      KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
@@ -197,13 +170,10 @@ root_configs() {
     } >> "$cfg"
 }
 
-# ==========================================
-# SUSFS (kernel side)
-# ==========================================
 susfs_fetch() {
     SUSFS_DIR="$WORKDIR/susfs"
     if [ ! -d "$SUSFS_DIR" ]; then
-        git clone --depth=1 -q https://gitlab.com/simonpunk/susfs4ksu -b "$SUSFS_BRANCH" "$SUSFS_DIR"
+        git clone --depth=1 -q https://github.com/zylhdrXP/susfs4ksu.git -b "$SUSFS_BRANCH" "$SUSFS_DIR"
     fi
 }
 
@@ -212,7 +182,6 @@ susfs_kernel_patch() {
     cp -R "$patches"/fs/* ./fs/
     cp -R "$patches"/include/* ./include/
 
-    # No `|| true`: a failed or half-applied SUSFS patch must stop the build
     if ! patch -p1 --no-backup-if-mismatch < "$patches/50_add_susfs_in_${SUSFS_BRANCH}.patch"; then
         find . -name '*.rej' -print
         return 1
@@ -223,11 +192,9 @@ susfs_kernel_patch() {
     fi
 
     cat << EOF >> arch/arm64/configs/$KERNEL_DEFCONFIG
-# Extras
 CONFIG_OVERLAY_FS_XINO_AUTO=y
 CONFIG_KALLSYMS=y
 CONFIG_TMPFS_POSIX_ACL=y
-# SUSFS
 CONFIG_KSU_SUSFS=y
 CONFIG_KSU_SUSFS_SUS_PATH=y
 CONFIG_KSU_SUSFS_SUS_MOUNT=y
@@ -241,8 +208,6 @@ CONFIG_KSU_SUSFS_SUS_MAP=y
 EOF
 }
 
-# Checks the final .config really contains what this variant asked for.
-# Kconfig silently drops options whose symbol does not exist.
 verify_config() {
     local cfg="$OUTDIR/.config" missing=0 sym
     local want=()
@@ -258,19 +223,13 @@ verify_config() {
     return $missing
 }
 
-# ==========================================
-# Release notes
-# ==========================================
-# Collected while building (one entry per variant)
-RELEASE_ROOT_ROWS=()     # root table rows
-SUSFS_COLS=()            # SUSFS table column headers
-SUSFS_CELLS=()           # SUSFS table cells (same order as SUSFS_COLS)
+RELEASE_ROOT_ROWS=()
+SUSFS_COLS=()
+SUSFS_CELLS=()
 NOMOUNT_COMMIT=""
 SUSFS_COMMIT=""
 SUSFS_VERSION_SEEN=""
 
-# Writes the release page text to $1, in the same layout the Wild Kernels use:
-# root table, feature list, SUSFS commits, then the assets listed by GitHub.
 render_release_notes() {
     local out="$1" i
     {
@@ -322,9 +281,6 @@ render_release_notes() {
     } > "$out"
 }
 
-# ==========================================
-# Main
-# ==========================================
 main() {
     INPUT_VARIANT=${1:-$DEFAULT_VARIANT}
     RELEASE_TYPE=${2:-$DEFAULT_RELEASE_TYPE}
@@ -334,18 +290,15 @@ main() {
     else
         VARIANTS=("$INPUT_VARIANT")
     fi
-    # Reject a bad variant before anything slow starts
     for v in "${VARIANTS[@]}"; do parse_variant "$v"; done
 
     WORKDIR="$(pwd)"
     OUTDIR="$WORKDIR/out"
     KSRC="$WORKDIR/ksrc"
 
-    # Release needs gh and a token. Stop now, not after hours of compiling.
     if [ "$RELEASE_TYPE" == "Release" ]; then
         command -v gh &> /dev/null || die "Release build needs the gh CLI."
         [ -n "${GH_TOKEN:-}" ] || die "Release build needs the GH_TOKEN secret (upload to $RELEASE_REPO)."
-        # Latest release tag (e.g. v1.0) -> bump the minor version
         LATEST_TAG=$(gh api repos/"$RELEASE_REPO"/releases/latest --jq '.tag_name' 2>/dev/null || true)
         if [ -z "$LATEST_TAG" ]; then
             RELEASE="v1.0"
@@ -355,7 +308,6 @@ main() {
             RELEASE="v${MAJOR}.$((MINOR + 1))"
         fi
     else
-        # No versioning in CI, just use a date stamp
         RELEASE="CI-$(date +"%Y%m%d")"
     fi
 
@@ -397,21 +349,17 @@ main() {
         load_root_settings
         cd "$KSRC"
 
-        # Reset kernel source to clean state (-ff also removes nested git clones)
         git checkout . -f
         git clean -ffd
 
         rm -rf "$OUTDIR"
         mkdir -p "$OUTDIR"
 
-        # NoMount
         echo "-> Setting up NoMount..."
         curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash - \
             || fail_build "NoMount setup"
         NOMOUNT_COMMIT=$(git -C NoMount rev-parse --short=7 HEAD 2>/dev/null || echo "")
 
-        # SUSFS (kernel side) comes before the root, because some roots need
-        # the SUSFS repo for their own glue patch.
         if [ "$SUSFS" -eq 1 ]; then
             echo "-> Setting up SUSFS..."
             susfs_fetch || fail_build "SUSFS download"
@@ -423,13 +371,11 @@ main() {
             SUSFS_VERSION="None"
         fi
 
-        # Root
         if [ "$ROOT" != "none" ]; then
             echo "-> Setting up ${ROOT_LABEL}..."
             setup_root
             root_configs
             ROOT_INFO="${ROOT_LABEL} @ ${ROOT_COMMIT_USED:0:9}"
-            # Version shown by the manager = 30000 + number of commits
             ROOT_VERSION=$((30000 + $(git -C "$ROOT_DIR" rev-list --count HEAD)))
             ROOT_ROW_LABEL="$ROOT_LABEL"
             if [ "$ROOT" == "KSUN" ] && [ "$SUSFS" -eq 1 ]; then ROOT_ROW_LABEL="KernelSU-Next (SUSFS fork)"; fi
@@ -437,16 +383,14 @@ main() {
             RELEASE_ROOT_ROWS+=("| ${ROOT_ROW_LABEL} | ${ROOT_VERSION} | [\`${ROOT_COMMIT_USED:0:7}\`](${ROOT_COMMIT_URL}) |")
             if [ "$SUSFS" -eq 1 ]; then
                 SUSFS_COLS+=("${ROOT_ROW_LABEL}")
-                SUSFS_CELLS+=("${SUSFS_VERSION} ( [\`${SUSFS_COMMIT}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_COMMIT}) )")
+                SUSFS_CELLS+=("${SUSFS_VERSION} ( [\`${SUSFS_COMMIT}\`](https://github.com/zylhdrXP/susfs4ksu/commit/${SUSFS_COMMIT}) )")
             fi
         else
             ROOT_INFO="None"
         fi
 
-        # NoMount config
         echo "CONFIG_NOMOUNT=y" >> arch/arm64/configs/$KERNEL_DEFCONFIG
 
-        # NTSync: the driver is already in this source tree, so only enable it
         if [ "$ENABLE_NTSYNC" == "true" ]; then
             [ -f drivers/misc/ntsync.c ] && grep -q '^config NTSYNC' drivers/misc/Kconfig \
                 || fail_build "NTSync driver missing from kernel source"
@@ -456,12 +400,10 @@ main() {
             NTSYNC_STATE="Disabled"
         fi
 
-        # Set Localversion
         ./scripts/config --file arch/arm64/configs/$KERNEL_DEFCONFIG --set-str CONFIG_LOCALVERSION "-$KERNEL_NAME/$RELEASE"
         ./scripts/config --file arch/arm64/configs/$KERNEL_DEFCONFIG --disable CONFIG_LOCALVERSION_AUTO
         sed -i 's/echo "+"/# echo "+"/g' scripts/setlocalversion
 
-        # Build Variables
         export KBUILD_BUILD_USER="$KBUILD_USER"
         export KBUILD_BUILD_HOST="$KBUILD_HOST"
         KBUILD_BUILD_TIMESTAMP=$(date)
@@ -500,13 +442,11 @@ main() {
 <b>NoMount:</b> <code>Enabled</code>
 <b>NTSync:</b> <code>${NTSYNC_STATE}</code>"
 
-        # AnyKernel Packaging
         cd "$WORKDIR"
         if [ ! -d "AnyKernel3" ]; then
             git clone --depth=1 -b "$ANYKERNEL_BRANCH" "$ANYKERNEL_REPO" AnyKernel3
         fi
 
-        # Same naming as your existing releases, e.g. Kitsune-SpiritFox-v1.18-5.10.272-KSUN_SUSFS.zip
         AK3_ZIP_NAME="${KERNEL_NAME}-${RELEASE}-${LINUX_VERSION}-${VARIANT}.zip"
         sed -i "s/kernel.string=.*/kernel.string=${KERNEL_NAME} ${RELEASE} ${LINUX_VERSION} ${VARIANT}/g" AnyKernel3/anykernel.sh
         sed -i "s/supported_kver=.*/supported_kver='5.10'/g" AnyKernel3/anykernel.sh
@@ -517,7 +457,6 @@ main() {
         (cd AnyKernel3 && zip -r9 "../${AK3_ZIP_NAME}" * -x .git README.md '*placeholder')
         ZIP_FILES+=("${AK3_ZIP_NAME}")
 
-        # Set proper caption based on Build Type
         if [ "$RELEASE_TYPE" == "Release" ]; then
           HEADER="📦 <b>New Kernel Release!</b>"
         else
@@ -542,7 +481,6 @@ EOF
         fi
     done
 
-    # Release (upload all variants to the same release)
     if [ "$RELEASE_TYPE" == "Release" ]; then
         echo "-> Creating GitHub Release..."
         NOTES_FILE="$WORKDIR/RELEASE_NOTES.md"
@@ -552,7 +490,6 @@ EOF
             --title "${KERNEL_NAME} ${RELEASE}" \
             --notes-file "$NOTES_FILE"
 
-        # Send final announcement to Telegram with Link
         RELEASE_URL="https://github.com/${RELEASE_REPO}/releases/tag/${RELEASE}"
         RELEASE_MSG=$(cat << EOF
 📦 <b>New Kernel Release!</b>
@@ -574,7 +511,6 @@ EOF
     echo "-> All tasks completed successfully!"
 }
 
-# Only run when executed, so the functions can be sourced for testing
 if [ "${BASH_SOURCE[0]}" == "$0" ]; then
     main "$@"
 fi
