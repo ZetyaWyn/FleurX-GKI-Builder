@@ -173,7 +173,7 @@ root_configs() {
 susfs_fetch() {
     SUSFS_DIR="$WORKDIR/susfs"
     if [ ! -d "$SUSFS_DIR" ]; then
-        git clone --depth=1 -q https://github.com/zylhdrXP/susfs4ksu.git -b "$SUSFS_BRANCH" "$SUSFS_DIR"
+        git clone --depth=1 -q https://github.com/ZetyaWyn/susfs4ksu.git -b "$SUSFS_BRANCH" "$SUSFS_DIR"
     fi
 }
 
