@@ -212,13 +212,16 @@ susfs_kernel_patch() {
     cp -R "$patches"/fs/* ./fs/
     cp -R "$patches"/include/* ./include/
 
+    local filtered_patch="$WORKDIR/susfs_filtered.patch"
+    awk '/^diff --git / { skip = ($0 ~ /scripts\/kallsyms\.c/ || $0 ~ /scripts\/link-vmlinux\.sh/) } !skip { print }' "$patches/50_add_susfs_in_${SUSFS_BRANCH}.patch" > "$filtered_patch"
+
     # No `|| true`: a failed or half-applied SUSFS patch must stop the build
-    if ! patch -p1 --no-backup-if-mismatch < "$patches/50_add_susfs_in_${SUSFS_BRANCH}.patch"; then
-        find . -name '*.rej' -print
+    if ! patch -p1 --no-backup-if-mismatch < "$filtered_patch"; then
+        find . -name '*.rej' -exec sh -c 'echo "=== $1 ==="; cat "$1"' _ {} \;
         return 1
     fi
     if [ -n "$(find . -name '*.rej' -print -quit)" ]; then
-        find . -name '*.rej' -print
+        find . -name '*.rej' -exec sh -c 'echo "=== $1 ==="; cat "$1"' _ {} \;
         return 1
     fi
 
@@ -234,7 +237,7 @@ CONFIG_KSU_SUSFS_SUS_MOUNT=y
 CONFIG_KSU_SUSFS_SUS_KSTAT=y
 CONFIG_KSU_SUSFS_SPOOF_UNAME=y
 CONFIG_KSU_SUSFS_ENABLE_LOG=y
-CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=n
 CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
