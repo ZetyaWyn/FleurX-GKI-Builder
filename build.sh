@@ -209,25 +209,16 @@ susfs_fetch() {
 
 susfs_kernel_patch() {
     local patches="$SUSFS_DIR/kernel_patches"
-    local filtered_patch="$WORKDIR/susfs_filtered.patch"
     cp -R "$patches"/fs/* ./fs/
     cp -R "$patches"/include/* ./include/
 
-    # Filter out scripts/kallsyms.c and scripts/link-vmlinux.sh to avoid Hunk #1 reject
-    awk '
-    /^diff --git / {
-        skip = ($0 ~ /scripts\/kallsyms\.c/ || $0 ~ /scripts\/link-vmlinux\.sh/)
-    }
-    !skip { print }
-    ' "$patches/50_add_susfs_in_${SUSFS_BRANCH}.patch" > "$filtered_patch"
-
     # No `|| true`: a failed or half-applied SUSFS patch must stop the build
-    if ! patch -p1 --no-backup-if-mismatch < "$filtered_patch"; then
-        find . -name '*.rej' -exec sh -c 'echo "=== $1 ==="; cat "$1"' _ {} \;
+    if ! patch -p1 --no-backup-if-mismatch < "$patches/50_add_susfs_in_${SUSFS_BRANCH}.patch"; then
+        find . -name '*.rej' -print
         return 1
     fi
     if [ -n "$(find . -name '*.rej' -print -quit)" ]; then
-        find . -name '*.rej' -exec sh -c 'echo "=== $1 ==="; cat "$1"' _ {} \;
+        find . -name '*.rej' -print
         return 1
     fi
 
@@ -243,7 +234,7 @@ CONFIG_KSU_SUSFS_SUS_MOUNT=y
 CONFIG_KSU_SUSFS_SUS_KSTAT=y
 CONFIG_KSU_SUSFS_SPOOF_UNAME=y
 CONFIG_KSU_SUSFS_ENABLE_LOG=y
-CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=n
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
@@ -517,4 +508,73 @@ main() {
 
         # Same naming as your existing releases, e.g. Kitsune-SpiritFox-v1.18-5.10.272-KSUN_SUSFS.zip
         AK3_ZIP_NAME="${KERNEL_NAME}-${RELEASE}-${LINUX_VERSION}-${VARIANT}.zip"
-        sed -i "s/kernel.string=.*/kernel.string=${KERNEL_NAME} ${RELEASE} ${LINUX_VERSION} ${VARIANT}/g" AnyKernel3/anykerne
+        sed -i "s/kernel.string=.*/kernel.string=${KERNEL_NAME} ${RELEASE} ${LINUX_VERSION} ${VARIANT}/g" AnyKernel3/anykernel.sh
+        sed -i "s/supported_kver=.*/supported_kver='5.10'/g" AnyKernel3/anykernel.sh
+
+        rm -f AnyKernel3/Image AnyKernel3/Image.gz AnyKernel3/Image-dtb AnyKernel3/dtb AnyKernel3/*.zip
+        cp "$KERNEL_IMAGE" AnyKernel3/
+
+        (cd AnyKernel3 && zip -r9 "../${AK3_ZIP_NAME}" * -x .git README.md '*placeholder')
+        ZIP_FILES+=("${AK3_ZIP_NAME}")
+
+        # Set proper caption based on Build Type
+        if [ "$RELEASE_TYPE" == "Release" ]; then
+          HEADER="📦 <b>New Kernel Release!</b>"
+        else
+          HEADER="🧪 <b>New CI Build!</b>"
+        fi
+
+        MSG=$(cat << EOF
+${HEADER}
+
+<b>Version:</b> <code>${LINUX_VERSION}</code>
+<b>Branch:</b> <code>${KERNEL_BRANCH}</code>
+<b>Variant:</b> <code>${VARIANT}</code>
+<b>Root:</b> <code>${ROOT_INFO}</code>
+<b>NoMount:</b> <code>Enabled</code>
+<b>NTSync:</b> <code>${NTSYNC_STATE}</code>
+<b>SuSFS:</b> <code>${SUSFS_VERSION}</code>
+<b>Compiler:</b> <code>${COMPILER_STRING}</code>
+EOF
+)
+        if [ "$RELEASE_TYPE" != "Release" ]; then
+            tg_send_doc "${AK3_ZIP_NAME}" "$MSG"
+        fi
+    done
+
+    # Release (upload all variants to the same release)
+    if [ "$RELEASE_TYPE" == "Release" ]; then
+        echo "-> Creating GitHub Release..."
+        NOTES_FILE="$WORKDIR/RELEASE_NOTES.md"
+        render_release_notes "$NOTES_FILE"
+        gh release create "${RELEASE}" "${ZIP_FILES[@]}" \
+            --repo "$RELEASE_REPO" \
+            --title "${KERNEL_NAME} ${RELEASE}" \
+            --notes-file "$NOTES_FILE"
+
+        # Send final announcement to Telegram with Link
+        RELEASE_URL="https://github.com/${RELEASE_REPO}/releases/tag/${RELEASE}"
+        RELEASE_MSG=$(cat << EOF
+📦 <b>New Kernel Release!</b>
+
+<b>Kernel:</b> <code>${LINUX_VERSION}</code>
+<b>Branch:</b> <code>${KERNEL_BRANCH}</code>
+<b>Variants:</b> <code>${VARIANTS[*]}</code>
+<b>NoMount:</b> <code>Enabled</code>
+<b>NTSync:</b> <code>${NTSYNC_STATE}</code>
+<b>Tag:</b> <code>${RELEASE}</code>
+<b>Compiler:</b> <code>${COMPILER_STRING}</code>
+
+🔗 <a href="${RELEASE_URL}">GitHub Release Page</a>
+EOF
+)
+        tg_send_msg "$RELEASE_MSG"
+    fi
+
+    echo "-> All tasks completed successfully!"
+}
+
+# Only run when executed, so the functions can be sourced for testing
+if [ "${BASH_SOURCE[0]}" == "$0" ]; then
+    main "$@"
+fi
