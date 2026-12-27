@@ -201,19 +201,23 @@ root_configs() {
 # SUSFS (kernel side)
 # ==========================================
 susfs_fetch() {
-    SUSFS_DIR="$WORKDIR/susfs"
-    if [ ! -d "$SUSFS_DIR" ]; then
-        git clone --depth=1 -q https://github.com/zylhdrXP/susfs4ksu.git -b "$SUSFS_BRANCH" "$SUSFS_DIR"
-    fi
+    SUSFS_DIR="$WORKDIR/susfs4ksu"
+    # Fresh clone once per run, so a leftover checkout never serves old patches
+    [ -n "${SUSFS_FETCHED:-}" ] && return 0
+    rm -rf "$SUSFS_DIR"
+    git clone --depth=1 https://github.com/zylhdrXP/susfs4ksu.git -b "$SUSFS_BRANCH" "$SUSFS_DIR" &&
+    SUSFS_FETCHED=1
 }
 
 susfs_kernel_patch() {
     local patches="$SUSFS_DIR/kernel_patches"
-    cp -R "$patches"/fs/* ./fs/
-    cp -R "$patches"/include/* ./include/
+    local patch_file="50_add_susfs_in_${SUSFS_BRANCH}.patch"
+    cp "$patches"/fs/* fs/ &&
+    cp "$patches"/include/linux/* include/linux/ &&
+    cp "$patches/$patch_file" . || return 1
 
     # No `|| true`: a failed or half-applied SUSFS patch must stop the build
-    if ! patch -p1 --no-backup-if-mismatch < "$patches/50_add_susfs_in_${SUSFS_BRANCH}.patch"; then
+    if ! patch -p1 --no-backup-if-mismatch < "$patch_file"; then
         find . -name '*.rej' -print
         return 1
     fi
