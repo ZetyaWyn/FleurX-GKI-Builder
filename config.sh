@@ -60,7 +60,7 @@ ENABLE_NTSYNC="true"
 # COMMIT is optional: a full 40-character SHA pins the build; empty = branch tip.
 ROOT_KSU_REPO="https://github.com/tiann/KernelSU"
 ROOT_KSU_BRANCH="main"
-ROOT_KSU_COMMIT=""
+ROOT_KSU_COMMIT="a142d89611cdc1accbb633da050fee30673f4a2b"
 
 ROOT_KSUN_REPO="https://github.com/KernelSU-Next/KernelSU-Next"
 ROOT_KSUN_BRANCH="dev"
