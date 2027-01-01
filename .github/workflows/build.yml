@@ -30,11 +30,34 @@ on:
         default: 'CI'
 
 jobs:
-  build-kernel:
+  prepare:
+    name: Prepare & validate
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      variants: ${{ steps.plan.outputs.variants }}
+      managers: ${{ steps.plan.outputs.managers }}
+      has_managers: ${{ steps.plan.outputs.has_managers }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
+      - name: Resolve build matrix
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: |
+          chmod +x build.sh
+          ./build.sh --resolve-release "${{ github.event.inputs.variant }}" "${{ github.event.inputs.release_type }}"
+
+  build-kernel:
+    name: ${{ matrix.variant }} (AnyKernel3)
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        variant: ${{ fromJson(needs.prepare.outputs.variants) }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -49,11 +72,70 @@ jobs:
         with:
           swap-size-gb: 10
 
-      - name: Run Builder Script
+      - name: Build Kernel Variant
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          chmod +x build.sh
+          ./build.sh --build-variant "${{ matrix.variant }}" "${{ github.event.inputs.release_type }}" "${{ needs.prepare.outputs.release_tag }}"
+
+      - name: Upload AnyKernel3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ak3-${{ matrix.variant }}
+          path: dist/
+          if-no-files-found: error
+
+  fetch-manager:
+    name: Manager APK · ${{ matrix.root }}
+    needs: prepare
+    if: needs.prepare.outputs.has_managers == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        root: ${{ fromJson(needs.prepare.outputs.managers) }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Fetch & Verify Official Manager APK
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x build.sh
+          ./build.sh --fetch-manager "${{ matrix.root }}"
+
+      - name: Upload Manager APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: manager-${{ matrix.root }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish Release
+    needs: [prepare, build-kernel, fetch-manager]
+    if: ${{ !failure() && !cancelled() && github.event.inputs.release_type == 'Release' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release & Notify
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
         run: |
           chmod +x build.sh
-          ./build.sh "${{ github.event.inputs.variant }}" "${{ github.event.inputs.release_type }}"
+          ./build.sh --publish-release "${{ needs.prepare.outputs.release_tag }}" dist
